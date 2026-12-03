@@ -806,7 +806,7 @@ function upcoming(key,count){ const t=todayYMD(); const out=[];
     LESSONS.filter(l=>l.key===key&&l.d===wd).sort((a,b)=>a.p-b.p).forEach(l=>{ if(out.length<count) out.push({date:d,lesson:l}); }); }
   return out; }
 function hwLesson(h){ const wd=wdOf(h.due); return LESSONS.find(x=>x.key===h.subject&&x.d===wd&&(!h.para||x.p===h.para))||LESSONS.find(x=>x.key===h.subject&&x.d===wd); }
-const typeDat={"Ma'ruza":"ma'ruzasiga","Amaliy":"amaliy darsiga","Seminar":"seminariga"};
+const typeDat={"Ma'ruza":"ma'ruzasiga","Amaliy":"amaliy darsiga","Laboratoriya":"laboratoriyasiga","Seminar":"seminariga"};
 function relDay(ymd){ const t=todayYMD(); return ymd===t?"Bugun":ymd===addDays(t,1)?"Ertaga":fmtDate(ymd); }
 function currentHw(key){ const t=todayYMD(); return S.homework.filter(h=>h.subject===key&&h.due>=t).sort((a,b)=>a.due.localeCompare(b.due)||(a.para||0)-(b.para||0)||(b.createdAt||"").localeCompare(a.createdAt||"")); }
 function rosterAll(){ return (S.studentsReady && S.students && S.students.length) ? S.students : ROSTER; }
@@ -931,8 +931,8 @@ function viewSubject(key){
 }
 
 function libGroupLabel(g){ if(g==="0") return "Darsliklar (kitoblar)"; if(g==="00") return "Fan dasturi"; if(g==="Q") return "Qo'shimcha materiallar";
-  const n=g.slice(1); return g[0]==="M"?`${n}-mavzu · ma'ruza`:`${n}-amaliy mashg'ulot`; }
-function libGroupOrder(g){ if(g==="0") return 0; if(g==="00") return 1; if(g==="Q") return 9999; return (g[0]==="M"?100:5000)+(+g.slice(1)); }
+  const n=g.slice(1); if(g[0]==="M") return `${n}-mavzu · ma'ruza`; if(g[0]==="L") return `${n}-laboratoriya ishi`; return `${n}-amaliy mashg'ulot`; }
+function libGroupOrder(g){ if(g==="0") return 0; if(g==="00") return 1; if(g==="Q") return 9999; return (g[0]==="M"?100:g[0]==="L"?3000:5000)+(+g.slice(1)); }
 function libSection(key){
   if(!S.db) return "";
   const st=window.libState?libState():"locked";
@@ -1287,7 +1287,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* ---------- "Yangi versiya chiqdi" (faqat Android ilovada) ---------- */
-const MIN_NATIVE_BUILD = 20;
+const MIN_NATIVE_BUILD = 21;
 const APK_URL = "https://github.com/jurayev265-stack/davolash-26-39/releases/latest/download/Davolash-26-39.apk";
 (async () => {
   if (!isNative()) return;
