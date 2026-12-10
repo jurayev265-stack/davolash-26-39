@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.app.RecoverableSecurityException
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -31,7 +32,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
@@ -42,34 +42,37 @@ import java.util.Date
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class Rejim { BOSH, PAPKALAR, NATIJA, SAVAT }
+    private enum class Amal { SAVATGA, TIKLASH, BUTUNLAY }
+
     private lateinit var tahlilchi: Tahlilchi
     private lateinit var holat: TextView
     private lateinit var progress: LinearProgressIndicator
     private lateinit var sozlamalar: View
-    private lateinit var skanerlash: MaterialButton
+    private lateinit var asosiyTugma: MaterialButton
     private lateinit var royxat: RecyclerView
     private lateinit var pastki: View
-    private lateinit var ochirish: MaterialButton
-    private lateinit var tugma2: MaterialButton
+    private lateinit var ongTugma: MaterialButton
+    private lateinit var chapTugma: MaterialButton
     private lateinit var daraja: ChipGroup
-    private lateinit var skrinshot: MaterialCheckBox
     private lateinit var toolbar: MaterialToolbar
 
+    private var rejim = Rejim.BOSH
+    private var oldingiRejim = Rejim.BOSH
+    private var papkalar: List<Papka> = emptyList()
     private var guruhlar = mutableListOf<Guruh>()
+    private var papkaAdapter: PapkaAdapter? = null
     private var guruhAdapter: GuruhAdapter? = null
     private var savatAdapter: SavatAdapter? = null
-    private var savatRejimi = false
     private var ishlayapti = false
     private var kutilayotgan: List<Rasm> = emptyList()
     private var kutilayotganAmal = Amal.SAVATGA
-
-    private enum class Amal { SAVATGA, TIKLASH, BUTUNLAY }
 
     // ------------------------------------------------------------ ruxsatlar
     private val ruxsatSorash = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { natija ->
-        if (natija.values.any { it } || ruxsatBor()) skanerla()
+        if (natija.values.any { it } || ruxsatBor()) papkalarniKorsat()
         else holat.text = "Rasmlarni ko'rish uchun ruxsat kerak. Sozlamalar → Ilovalar → Rasm tozalagich → Ruxsatlar."
     }
 
@@ -111,33 +114,56 @@ class MainActivity : AppCompatActivity() {
         holat = findViewById(R.id.holat)
         progress = findViewById(R.id.progress)
         sozlamalar = findViewById(R.id.sozlamalar)
-        skanerlash = findViewById(R.id.skanerlash)
+        asosiyTugma = findViewById(R.id.skanerlash)
         royxat = findViewById(R.id.royxat)
         pastki = findViewById(R.id.pastki)
-        ochirish = findViewById(R.id.ochirish)
-        tugma2 = findViewById(R.id.tugma2)
+        ongTugma = findViewById(R.id.ochirish)
+        chapTugma = findViewById(R.id.tugma2)
         daraja = findViewById(R.id.daraja)
-        skrinshot = findViewById(R.id.skrinshot)
 
         royxat.layoutManager = LinearLayoutManager(this)
-        skanerlash.setOnClickListener {
-            if (savatRejimi) savatniYop()
-            if (ruxsatBor()) skanerla() else ruxsatSorash.launch(kerakliRuxsatlar())
+        sozlamalar.visibility = View.GONE
+
+        asosiyTugma.setOnClickListener {
+            if (ruxsatBor()) papkalarniKorsat() else ruxsatSorash.launch(kerakliRuxsatlar())
         }
-        ochirish.setOnClickListener { if (savatRejimi) savatdanOchir() else tanlanganlarniOchir() }
-        tugma2.setOnClickListener { savatdanTikla() }
+        chapTugma.setOnClickListener {
+            when (rejim) {
+                Rejim.PAPKALAR -> hammaPapkalar()
+                Rejim.NATIJA -> hammasiniBelgila()
+                Rejim.SAVAT -> savatdanTikla()
+                else -> {}
+            }
+        }
+        ongTugma.setOnClickListener {
+            when (rejim) {
+                Rejim.PAPKALAR -> skanerla()
+                Rejim.NATIJA -> tanlanganlarniOchir()
+                Rejim.SAVAT -> savatdanOchir()
+                else -> {}
+            }
+        }
         toolbar.setOnMenuItemClickListener {
             when (it.itemId) {
-                R.id.menu_savat -> { if (savatRejimi) savatniYop() else savatniOch(); true }
+                R.id.menu_savat -> { if (rejim == Rejim.SAVAT) savatniYop() else savatniOch(); true }
                 R.id.menu_yordam -> { yordam(); true }
                 else -> false
             }
         }
+        toolbar.setNavigationOnClickListener { orqaga() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (savatRejimi) savatniYop() else finish()
-            }
+            override fun handleOnBackPressed() = orqaga()
         })
+
+        if (ruxsatBor()) papkalarniKorsat()
+    }
+
+    private fun orqaga() {
+        when (rejim) {
+            Rejim.SAVAT -> savatniYop()
+            Rejim.NATIJA -> if (!ishlayapti) papkaRejimi()
+            else -> finish()
+        }
     }
 
     private fun tanlanganDaraja() = when (daraja.checkedChipId) {
@@ -146,29 +172,82 @@ class MainActivity : AppCompatActivity() {
         else -> Daraja.ORTA
     }
 
-    // ------------------------------------------------------------ skanerlash
-    private fun skanerla() {
+    private fun orqagaTugmasi(bor: Boolean) {
+        if (bor) {
+            toolbar.setNavigationIcon(R.drawable.ic_orqaga)
+        } else toolbar.navigationIcon = null
+    }
+
+    // ------------------------------------------------------------ 1. papkalar
+    private fun papkalarniKorsat() {
         if (ishlayapti) return
         ishlayapti = true
-        skanerlash.isEnabled = false
+        progress.visibility = View.VISIBLE
+        progress.isIndeterminate = true
+        holat.text = "Papkalar o'qilmoqda..."
+        lifecycleScope.launch {
+            try {
+                val eski = papkalar.filter { it.tanlangan }.map { it.id }.toSet()
+                papkalar = withContext(Dispatchers.IO) { tahlilchi.papkalar() }
+                papkalar.forEach { it.tanlangan = it.id in eski }
+                papkaAdapter = PapkaAdapter(papkalar) { yangila() }
+            } catch (e: Throwable) {
+                holat.text = "Xatolik: ${e.message}"
+            } finally {
+                ishlayapti = false
+                progress.visibility = View.GONE
+            }
+            papkaRejimi()
+            if (qismanRuxsat()) Snackbar.make(royxat,
+                "Faqat siz tanlagan rasmlar ko'rinmoqda. Hammasi uchun ruxsatda «Barchasiga ruxsat»ni tanlang.",
+                Snackbar.LENGTH_LONG).show()
+        }
+    }
+
+    private fun papkaRejimi() {
+        rejim = Rejim.PAPKALAR
+        papkaAdapter?.notifyDataSetChanged()
+        toolbar.title = "Papkani tanlang"
+        orqagaTugmasi(false)
+        asosiyTugma.visibility = View.GONE
+        sozlamalar.visibility = View.VISIBLE
+        holat.text = if (papkalar.isEmpty()) "Telefonda rasm topilmadi."
+        else "${papkalar.size} ta papka. Tekshiriladigan papkalarni bosib belgilang."
+        royxat.layoutManager = GridLayoutManager(this, 2)
+        royxat.adapter = papkaAdapter
+        yangila()
+    }
+
+    private fun hammaPapkalar() {
+        val hammasi = papkalar.all { it.tanlangan }
+        papkalar.forEach { it.tanlangan = !hammasi }
+        papkaAdapter?.notifyDataSetChanged()
+        yangila()
+    }
+
+    // ------------------------------------------------------------ 2. tekshirish
+    private fun skanerla() {
+        val tanlangan = papkalar.filter { it.tanlangan }
+        if (ishlayapti || tanlangan.isEmpty()) return
+        val rasmlar = tanlangan.flatMap { it.rasmlar }.sortedBy { it.vaqt }
+        rasmlar.forEach { it.qoladi = true }
+        ishlayapti = true
+        rejim = Rejim.NATIJA
+        toolbar.title = if (tanlangan.size == 1) tanlangan[0].nomi else "${tanlangan.size} ta papka"
+        orqagaTugmasi(true)
         sozlamalar.visibility = View.GONE
         pastki.visibility = View.GONE
         progress.visibility = View.VISIBLE
-        progress.isIndeterminate = true
+        progress.isIndeterminate = false
+        progress.max = rasmlar.size
+        progress.setProgressCompat(0, false)
         guruhlar.clear()
         guruhAdapter = null
+        royxat.layoutManager = LinearLayoutManager(this)
         royxat.adapter = null
-        holat.text = "Rasmlar ro'yxati olinmoqda..."
 
         lifecycleScope.launch {
             try {
-                val rasmlar = withContext(Dispatchers.IO) { tahlilchi.rasmlarniOl(skrinshot.isChecked) }
-                if (rasmlar.size < 2) {
-                    holat.text = "Telefonda tekshiradigan rasm topilmadi."
-                    return@launch
-                }
-                progress.isIndeterminate = false
-                progress.max = rasmlar.size
                 tahlilchi.hammasiniTahlilQil(rasmlar) { n, jami ->
                     progress.setProgressCompat(n, false)
                     holat.text = "1/2 · Rasmlar tahlil qilinmoqda: $n / $jami"
@@ -177,55 +256,88 @@ class MainActivity : AppCompatActivity() {
                 progress.isIndeterminate = true
                 val topildi = withContext(Dispatchers.Default) { tahlilchi.guruhla(rasmlar, tanlanganDaraja()) }
                 if (topildi.isEmpty()) {
-                    holat.text = "${rasmlar.size} ta rasm tekshirildi. Bir xil rasmlar topilmadi — galereyangiz toza! 👍"
+                    holat.text = "${rasmlar.size} ta rasm tekshirildi. Bir xil rasmlar topilmadi — bu papka toza! 👍"
                     return@launch
                 }
                 progress.isIndeterminate = false
                 tahlilchi.yuzlarniTekshir(topildi) { n, jami ->
                     progress.max = jami
                     progress.setProgressCompat(n, false)
-                    holat.text = "2/2 · Yuzlar va ko'zlar tekshirilmoqda: $n / $jami"
+                    holat.text = "2/2 · Eng yaxshisi tanlanmoqda: $n / $jami"
                 }
                 withContext(Dispatchers.Default) { tahlilchi.baholash(topildi) }
                 guruhlar = topildi.toMutableList()
                 guruhAdapter = GuruhAdapter(guruhlar, { yangila() }, { katta(it) })
                 royxat.adapter = guruhAdapter
-                yangila()
-                if (qismanRuxsat()) {
-                    Snackbar.make(royxat, "Faqat siz tanlagan rasmlar tekshirildi. Hammasini tekshirish uchun ruxsatda «Barchasi»ni tanlang.", Snackbar.LENGTH_LONG).show()
-                }
-                holat.text = "${rasmlar.size} ta rasm tekshirildi. ${guruhlar.size} ta guruh topildi. " +
-                        "Har guruhda eng sifatlisi ★ bilan belgilandi, qolganlari o'chiriladi."
+                natijaMatni(rasmlar.size)
             } catch (e: Throwable) {
                 holat.text = "Xatolik: ${e.message}"
             } finally {
                 ishlayapti = false
                 progress.visibility = View.GONE
-                skanerlash.isEnabled = true
-                skanerlash.text = "Qayta tekshirish"
-                sozlamalar.visibility = View.VISIBLE
+                asosiyTugma.visibility = View.GONE
+                yangila()
             }
         }
     }
 
-    private fun yangila() {
-        if (savatRejimi) {
-            val tanlangan = savatAdapter?.rasmlar?.filter { !it.qoladi } ?: emptyList()
-            pastki.visibility = if ((savatAdapter?.rasmlar?.size ?: 0) > 0) View.VISIBLE else View.GONE
-            val n = tanlangan.size
-            tugma2.text = if (n > 0) "Tiklash ($n)" else "Tiklash"
-            ochirish.text = if (n > 0) "Butunlay o'chirish ($n)" else "Hammasini tanlash"
-            return
-        }
+    private fun natijaMatni(jami: Int? = null) {
         val och = guruhlar.flatMap { it.ochiriladi }
-        pastki.visibility = if (guruhlar.isNotEmpty()) View.VISIBLE else View.GONE
-        tugma2.visibility = View.GONE
-        ochirish.isEnabled = och.isNotEmpty()
-        ochirish.text = if (och.isEmpty()) "O'chiriladigan rasm yo'q"
-        else "${och.size} ta rasmni o'chirish (${Formatter.formatShortFileSize(this, och.sumOf { it.hajm })})"
+        val bosh = if (jami != null) "$jami ta rasm tekshirildi. " else ""
+        holat.text = if (guruhlar.isEmpty()) "${bosh}Bir xil rasmlar qolmadi. 👍"
+        else "$bosh${guruhlar.size} ta guruhda bir xil rasmlar bor. Har guruhda eng sifatlisi ★ qoladi, " +
+                "qolgan ${och.size} tasi o'chirishga belgilandi. Pastdagi tugmani bossangiz hammasi birdan o'chadi."
     }
 
-    // ------------------------------------------------------------ o'chirish
+    private fun hammasiniBelgila() {
+        val hammasiBelgili = guruhlar.all { g -> g.rasmlar.all { it.qoladi == (it === g.engYaxshi) } }
+        for (g in guruhlar) {
+            val eng = g.engYaxshi
+            for (r in g.rasmlar) r.qoladi = if (hammasiBelgili) true else (r === eng)
+        }
+        guruhAdapter?.notifyDataSetChanged()
+        yangila()
+        natijaMatni()
+    }
+
+    private fun yangila() {
+        when (rejim) {
+            Rejim.BOSH -> pastki.visibility = View.GONE
+            Rejim.PAPKALAR -> {
+                pastki.visibility = if (papkalar.isEmpty()) View.GONE else View.VISIBLE
+                chapTugma.visibility = View.VISIBLE
+                val t = papkalar.filter { it.tanlangan }
+                chapTugma.text = if (papkalar.isNotEmpty() && papkalar.all { it.tanlangan }) "Bekor qilish" else "Hammasi"
+                ongTugma.isEnabled = t.isNotEmpty()
+                ongTugma.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.asosiy))
+                ongTugma.text = if (t.isEmpty()) "Papkani belgilang"
+                else "Tekshirish (${t.sumOf { it.rasmlar.size }} ta rasm)"
+            }
+            Rejim.NATIJA -> {
+                pastki.visibility = if (guruhlar.isNotEmpty() && !ishlayapti) View.VISIBLE else View.GONE
+                chapTugma.visibility = View.VISIBLE
+                val hammasiBelgili = guruhlar.all { g -> g.rasmlar.all { it.qoladi == (it === g.engYaxshi) } }
+                chapTugma.text = if (hammasiBelgili) "Belgini olish" else "Hammasini belgilash"
+                val och = guruhlar.flatMap { it.ochiriladi }
+                ongTugma.isEnabled = och.isNotEmpty()
+                ongTugma.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.qizil))
+                ongTugma.text = if (och.isEmpty()) "Belgilangan rasm yo'q"
+                else "Hammasini o'chirish: ${och.size} ta (${Formatter.formatShortFileSize(this, och.sumOf { it.hajm })})"
+            }
+            Rejim.SAVAT -> {
+                val r = savatAdapter?.rasmlar ?: emptyList()
+                pastki.visibility = if (r.isNotEmpty()) View.VISIBLE else View.GONE
+                chapTugma.visibility = View.VISIBLE
+                val n = r.count { !it.qoladi }
+                chapTugma.text = if (n > 0) "Tiklash ($n)" else "Tiklash"
+                ongTugma.isEnabled = true
+                ongTugma.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.qizil))
+                ongTugma.text = if (n > 0) "Butunlay o'chirish ($n)" else "Hammasini tanlash"
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 3. o'chirish
     private fun tanlanganlarniOchir() {
         val och = guruhlar.flatMap { it.ochiriladi }
         if (och.isEmpty()) return
@@ -233,10 +345,11 @@ class MainActivity : AppCompatActivity() {
         val ogohlantirish = if (hammasiOchadi.isNotEmpty())
             "\n\nDiqqat: ${hammasiOchadi.size} ta guruhda birorta ham rasm qolmaydi." else ""
         val matn = if (Build.VERSION.SDK_INT >= 30)
-            "${och.size} ta rasm savatga o'tkaziladi. 30 kun ichida «Savat» bo'limidan tiklash mumkin, keyin o'zi butunlay o'chadi.$ogohlantirish"
+            "${och.size} ta rasm o'chiriladi (${Formatter.formatShortFileSize(this, och.sumOf { it.hajm })}). " +
+                    "Har guruhning eng yaxshi rasmi qoladi.\n\nO'chirilganlar savatga tushadi — 30 kun ichida «Savat»dan tiklash mumkin.$ogohlantirish"
         else "${och.size} ta rasm butunlay o'chiriladi. Buni ortga qaytarib bo'lmaydi.$ogohlantirish"
         AlertDialog.Builder(this)
-            .setTitle("O'chirishni tasdiqlang")
+            .setTitle("Hammasini o'chirish")
             .setMessage(matn)
             .setPositiveButton("O'chirish") { _, _ -> bajar(och, Amal.SAVATGA) }
             .setNegativeButton("Bekor qilish", null)
@@ -285,10 +398,11 @@ class MainActivity : AppCompatActivity() {
                 val ketdi = kutilayotgan.toHashSet()
                 for (g in guruhlar) g.rasmlar.removeAll(ketdi)
                 guruhlar.removeAll { it.rasmlar.size < 2 }
+                for (p in papkalar) p.rasmlar.removeAll(ketdi)
                 guruhAdapter?.guruhlar = guruhlar
                 guruhAdapter?.notifyDataSetChanged()
                 yangila()
-                holat.text = if (guruhlar.isEmpty()) "Tayyor! $n ta rasm o'chirildi, $hajm joy bo'shadi."
+                holat.text = if (guruhlar.isEmpty()) "Tayyor! $n ta rasm o'chirildi, $hajm joy bo'shadi. 🎉"
                 else "$n ta rasm o'chirildi. Yana ${guruhlar.size} ta guruh qoldi."
                 Snackbar.make(royxat, "$n ta rasm o'chirildi ($hajm)", Snackbar.LENGTH_LONG).also { sb ->
                     if (Build.VERSION.SDK_INT >= 30) sb.setAction("Savat") { savatniOch() }
@@ -311,12 +425,15 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Savat Android 11 va undan yangi telefonlarda bor", Toast.LENGTH_LONG).show()
             return
         }
+        if (ishlayapti) return
         if (!ruxsatBor()) { ruxsatSorash.launch(kerakliRuxsatlar()); return }
-        savatRejimi = true
+        if (rejim != Rejim.SAVAT) oldingiRejim = rejim
+        rejim = Rejim.SAVAT
         toolbar.title = "Savat"
-        toolbar.menu.findItem(R.id.menu_savat)?.title = "Orqaga"
+        orqagaTugmasi(true)
+        toolbar.menu.findItem(R.id.menu_savat)?.isVisible = false
         sozlamalar.visibility = View.GONE
-        skanerlash.visibility = View.GONE
+        asosiyTugma.visibility = View.GONE
         lifecycleScope.launch {
             val r = withContext(Dispatchers.IO) { tahlilchi.savatdagilar() }.toMutableList()
             holat.text = if (r.isEmpty()) "Savat bo'sh."
@@ -325,23 +442,33 @@ class MainActivity : AppCompatActivity() {
             savatAdapter = SavatAdapter(r, { yangila() }, { katta(it) })
             royxat.layoutManager = GridLayoutManager(this@MainActivity, 3)
             royxat.adapter = savatAdapter
-            tugma2.visibility = View.VISIBLE
             yangila()
         }
     }
 
     private fun savatniYop() {
-        savatRejimi = false
-        toolbar.title = "Rasm tozalagich"
-        toolbar.menu.findItem(R.id.menu_savat)?.title = "Savat"
-        skanerlash.visibility = View.VISIBLE
-        sozlamalar.visibility = View.VISIBLE
-        tugma2.visibility = View.GONE
-        royxat.layoutManager = LinearLayoutManager(this)
-        royxat.adapter = guruhAdapter
-        holat.text = if (guruhlar.isEmpty()) "Bir xil rasmlarni topib, har guruhdan eng sifatlisini qoldiraman."
-        else "${guruhlar.size} ta guruh. Har guruhda eng sifatlisi ★ bilan belgilangan."
-        yangila()
+        toolbar.menu.findItem(R.id.menu_savat)?.isVisible = true
+        when (oldingiRejim) {
+            Rejim.NATIJA -> {
+                rejim = Rejim.NATIJA
+                toolbar.title = "Natija"
+                orqagaTugmasi(true)
+                royxat.layoutManager = LinearLayoutManager(this)
+                royxat.adapter = guruhAdapter
+                natijaMatni()
+                yangila()
+            }
+            Rejim.PAPKALAR -> papkaRejimi()
+            else -> {
+                rejim = Rejim.BOSH
+                toolbar.title = "Rasm tozalagich"
+                orqagaTugmasi(false)
+                asosiyTugma.visibility = View.VISIBLE
+                royxat.adapter = null
+                holat.text = "Galereyadagi papkani tanlang — undagi bir xil rasmlarni topib, har guruhdan eng sifatlisini qoldiraman."
+                yangila()
+            }
+        }
     }
 
     private fun savatdanOchir() {
@@ -412,11 +539,11 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Qanday ishlaydi?")
             .setMessage(
-                "1. «Rasmlarni tekshirish» — telefondagi barcha rasmlar ko'rib chiqiladi.\n\n" +
-                "2. Bir xil yoki deyarli bir xil rasmlar guruhlarga ajratiladi (ketma-ket olingan suratlar, nusxalar).\n\n" +
-                "3. Har guruhda eng sifatlisi tanlanadi: tiniqligi, yorug'ligi, o'lchami, yuzlar bo'lsa — ko'zlari ochiqligi va tabassumi hisobga olinadi. U ★ yashil ramka bilan belgilanadi.\n\n" +
-                "4. Rasmni bossangiz — qoladi/o'chadi almashadi. Uzoq bossangiz — kattalashtirib ko'rasiz.\n\n" +
-                "5. «O'chirish» — rasmlar savatga o'tadi (Android 11+). 30 kun ichida «Savat»dan tiklash yoki darhol butunlay o'chirib joy bo'shatish mumkin.\n\n" +
+                "1. Galereyangizdagi papkalar chiqadi. Kerakli papkani (bir nechtasini ham) bosib belgilang va «Tekshirish»ni bosing.\n\n" +
+                "2. Har papka alohida tekshiriladi: bir xil yoki deyarli bir xil rasmlar guruhlarga ajratiladi.\n\n" +
+                "3. Har guruhda eng sifatlisi ★ bilan qoladi (tiniqligi, yorug'ligi, o'lchami, ko'zlar ochiqligi hisobga olinadi). Qolganlari avtomatik o'chirishga belgilanadi.\n\n" +
+                "4. «Hammasini o'chirish» — belgilangan hamma rasm birdan o'chadi. Birortasini qoldirmoqchi bo'lsangiz, ustiga bosing. Uzoq bossangiz — kattalashadi.\n\n" +
+                "5. O'chirilganlar savatga tushadi (Android 11+). 30 kun ichida «Savat»dan tiklash mumkin.\n\n" +
                 "O'xshashlik darajasi:\n• Juda o'xshash — faqat deyarli bir xil rasmlar\n• O'rtacha — tavsiya etiladi\n• Keng — bir joyda olingan o'xshash rasmlar ham\n\n" +
                 "Rasmlar hech qayerga yuborilmaydi — hammasi telefonning o'zida tekshiriladi."
             )

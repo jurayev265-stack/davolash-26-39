@@ -62,6 +62,7 @@ class GuruhAdapter(
 ) : RecyclerView.Adapter<GuruhAdapter.VH>() {
 
     class VH(v: View) : RecyclerView.ViewHolder(v) {
+        val papka: TextView = v.findViewById(R.id.papka)
         val sarlavha: TextView = v.findViewById(R.id.sarlavha)
         val izoh: TextView = v.findViewById(R.id.izoh)
         val rasmlar: LinearLayout = v.findViewById(R.id.rasmlar)
@@ -76,7 +77,14 @@ class GuruhAdapter(
         val g = guruhlar[pos]
         val ctx = h.itemView.context
         val sana = DateFormat.format("dd.MM.yyyy HH:mm", Date(g.rasmlar.first().vaqt))
-        h.sarlavha.text = "${pos + 1}-guruh · ${g.rasmlar.size} ta rasm · $sana"
+        val yangiPapka = pos == 0 || guruhlar[pos - 1].papka != g.papka
+        h.papka.visibility = if (yangiPapka) View.VISIBLE else View.GONE
+        if (yangiPapka) {
+            val shu = guruhlar.filter { it.papka == g.papka }
+            h.papka.text = "📁 ${g.papka} — ${shu.size} ta guruh"
+        }
+        val tartib = guruhlar.subList(0, pos + 1).count { it.papka == g.papka }
+        h.sarlavha.text = "$tartib-guruh · ${g.rasmlar.size} ta rasm · $sana"
         val och = g.ochiriladi
         h.izoh.text = if (och.isEmpty()) "Hammasi qoladi"
         else "${och.size} ta o'chadi · ${Formatter.formatShortFileSize(ctx, och.sumOf { it.hajm })} bo'shaydi. " +
@@ -125,5 +133,40 @@ class SavatAdapter(
             ozgardi()
         }
         h.itemView.setOnLongClickListener { korish(r); true }
+    }
+}
+
+class PapkaAdapter(
+    val papkalar: List<Papka>,
+    private val ozgardi: () -> Unit,
+) : RecyclerView.Adapter<PapkaAdapter.VH>() {
+
+    class VH(v: View) : RecyclerView.ViewHolder(v) {
+        val karta: com.google.android.material.card.MaterialCardView = v.findViewById(R.id.karta)
+        val muqova: ImageView = v.findViewById(R.id.muqova)
+        val belgi: TextView = v.findViewById(R.id.belgi)
+        val nomi: TextView = v.findViewById(R.id.nomi)
+        val soni: TextView = v.findViewById(R.id.soni)
+    }
+
+    override fun onCreateViewHolder(p: ViewGroup, t: Int) =
+        VH(LayoutInflater.from(p.context).inflate(R.layout.item_papka, p, false))
+
+    override fun getItemCount() = papkalar.size
+
+    override fun onBindViewHolder(h: VH, pos: Int) {
+        val p = papkalar[pos]
+        val ctx = h.itemView.context
+        Glide.with(h.muqova).load(p.muqova.uri).centerCrop().into(h.muqova)
+        h.nomi.text = p.nomi
+        h.soni.text = "${p.rasmlar.size} ta rasm · ${Formatter.formatShortFileSize(ctx, p.hajm)}"
+        h.belgi.isSelected = p.tanlangan
+        h.belgi.text = if (p.tanlangan) "✓" else ""
+        h.karta.strokeWidth = if (p.tanlangan) (3 * ctx.resources.displayMetrics.density).toInt() else 0
+        h.itemView.setOnClickListener {
+            p.tanlangan = !p.tanlangan
+            notifyItemChanged(h.bindingAdapterPosition)
+            ozgardi()
+        }
     }
 }

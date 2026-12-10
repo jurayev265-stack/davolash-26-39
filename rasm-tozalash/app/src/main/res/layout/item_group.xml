@@ -16,6 +16,17 @@
         android:paddingVertical="12dp">
 
         <TextView
+            android:id="@+id/papka"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="14dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/asosiy"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/sarlavha"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

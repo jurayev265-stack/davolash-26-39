@@ -35,7 +35,8 @@ class Rasm(
     var eni: Int,
     var boyi: Int,
     val vaqt: Long,          // millisoniya
-    val papka: String,
+    val papka: String,       // papka (albom) nomi
+    val papkaId: Long = 0L,
 ) {
     var hash: Long = 0L
     var rang = IntArray(3)
@@ -52,7 +53,16 @@ class Rasm(
     var qoladi = true
 }
 
+/** Galereyadagi papka (albom). */
+class Papka(val id: Long, val nomi: String) {
+    val rasmlar = ArrayList<Rasm>()
+    var tanlangan = false
+    val hajm: Long get() = rasmlar.sumOf { it.hajm }
+    val muqova: Rasm get() = rasmlar.maxBy { it.vaqt }
+}
+
 class Guruh(val rasmlar: MutableList<Rasm>) {
+    val papka: String get() = rasmlar.first().papka
     val engYaxshi: Rasm get() = rasmlar.maxBy { it.ball }
     val ochiriladi: List<Rasm> get() = rasmlar.filter { !it.qoladi }
 }
@@ -67,14 +77,21 @@ enum class Daraja(val vaqtliChegara: Int, val umumiyChegara: Int, val rangChegar
 class Tahlilchi(private val cr: ContentResolver) {
 
     // ------------------------------------------------------------ ro'yxat
-    fun rasmlarniOl(skrinshotlar: Boolean): List<Rasm> {
+    /** Telefondagi barcha papkalar, rasmlari bilan (ko'p rasmlisi birinchi). */
+    fun papkalar(): List<Papka> {
+        val map = LinkedHashMap<Long, Papka>()
+        for (r in rasmlarniOl()) map.getOrPut(r.papkaId) { Papka(r.papkaId, r.papka) }.rasmlar.add(r)
+        return map.values.sortedWith(compareByDescending<Papka> { kameraMi(it.nomi) }.thenByDescending { it.rasmlar.size })
+    }
+
+    private fun kameraMi(n: String) = n.equals("Camera", true) || n.equals("DCIM", true) || n.equals("Kamera", true)
+
+    fun rasmlarniOl(): List<Rasm> {
         val natija = ArrayList<Rasm>()
         val kolleksiya = if (Build.VERSION.SDK_INT >= 29)
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
-        val papkaUstuni = if (Build.VERSION.SDK_INT >= 29)
-            MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
         val ustunlar = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -84,7 +101,8 @@ class Tahlilchi(private val cr: ContentResolver) {
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.MIME_TYPE,
-            papkaUstuni,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
         )
         cr.query(kolleksiya, ustunlar, null, null, "${MediaStore.Images.Media.DATE_ADDED} ASC")?.use { c ->
             val iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
@@ -95,13 +113,13 @@ class Tahlilchi(private val cr: ContentResolver) {
             val iVaqt = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
             val iQoshildi = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
             val iTur = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
-            val iPapka = c.getColumnIndexOrThrow(papkaUstuni)
+            val iPapkaId = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
+            val iPapka = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             while (c.moveToNext()) {
                 val tur = c.getString(iTur) ?: ""
                 if (tur == "image/gif") continue
-                val papka = c.getString(iPapka) ?: ""
+                val papka = c.getString(iPapka) ?: "Boshqa"
                 val nom = c.getString(iNom) ?: ""
-                if (!skrinshotlar && (papka.contains("screenshot", true) || nom.startsWith("Screenshot", true))) continue
                 val id = c.getLong(iId)
                 var vaqt = c.getLong(iVaqt)
                 if (vaqt <= 0) vaqt = c.getLong(iQoshildi) * 1000
@@ -114,6 +132,7 @@ class Tahlilchi(private val cr: ContentResolver) {
                     boyi = c.getInt(iBo),
                     vaqt = vaqt,
                     papka = papka,
+                    papkaId = c.getLong(iPapkaId),
                 )
             }
         }
@@ -234,6 +253,7 @@ class Tahlilchi(private val cr: ContentResolver) {
             val a = r[i]
             for (j in i + 1 until r.size) {
                 val b = r[j]
+                if (a.papkaId != b.papkaId) continue      // papkalar alohida tekshiriladi
                 val vaqtFarqi = b.vaqt - a.vaqt
                 val dh = java.lang.Long.bitCount(a.hash xor b.hash)
                 val chegara = if (vaqtFarqi <= oyna) d.vaqtliChegara else d.umumiyChegara
@@ -245,7 +265,8 @@ class Tahlilchi(private val cr: ContentResolver) {
         }
         val map = LinkedHashMap<Int, MutableList<Rasm>>()
         for (i in r.indices) map.getOrPut(top(i)) { ArrayList() }.add(r[i])
-        return map.values.filter { it.size > 1 }.map { Guruh(it) }.sortedByDescending { it.rasmlar.first().vaqt }
+        return map.values.filter { it.size > 1 }.map { Guruh(it) }
+            .sortedWith(compareBy<Guruh> { it.papka.lowercase() }.thenByDescending { it.rasmlar.first().vaqt })
     }
 
     /** Yorug'likka bog'liq bo'lmagan rang farqi (rang ulushlari bo'yicha, x1000). */
