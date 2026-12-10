@@ -39,6 +39,7 @@ class Rasm(
     val papkaId: Long = 0L,
 ) {
     var hash: Long = 0L
+    var kichik: ByteArray? = null   // 64x64 kulrang nusxa — aniq solishtirish uchun
     var rang = IntArray(3)
     var nisbat = 1f          // eni / bo'yi
     var otkirlik = 0.0       // Laplasian dispersiyasi
@@ -67,11 +68,16 @@ class Guruh(val rasmlar: MutableList<Rasm>) {
     val ochiriladi: List<Rasm> get() = rasmlar.filter { !it.qoladi }
 }
 
-/** O'xshashlik darajalari: [chegara bir vaqtda olinganlar uchun, chegara har qanday vaqt uchun]. */
-enum class Daraja(val vaqtliChegara: Int, val umumiyChegara: Int, val rangChegara: Int) {
-    QATIY(6, 3, 15),
-    ORTA(10, 5, 20),
-    KENG(15, 7, 28),
+/**
+ * O'xshashlik darajalari.
+ * vaqtliChegara/umumiyChegara — dHash farqi (10 daqiqa ichida / istalgan vaqtda olinganlar uchun),
+ * rangChegara — rang farqi, blokChegara — rasmning eng ko'p farq qilgan bo'lagi
+ * (masalan, bir xil afishada boshqa odam yuzi bo'lsa, shu bo'lak katta farq beradi).
+ */
+enum class Daraja(val vaqtliChegara: Int, val umumiyChegara: Int, val rangChegara: Int, val blokChegara: Float) {
+    QATIY(14, 6, 15, 0.65f),
+    ORTA(20, 8, 20, 0.80f),
+    KENG(26, 10, 28, 0.95f),
 }
 
 class Tahlilchi(private val cr: ContentResolver) {
@@ -178,6 +184,11 @@ class Tahlilchi(private val cr: ContentResolver) {
             }
             for (p in px) { sr += (p shr 16) and 255; sg += (p shr 8) and 255; sb += p and 255 }
             r.hash = h
+            val k64 = Bitmap.createScaledBitmap(b, 64, 64, true)
+            val p64 = IntArray(64 * 64)
+            k64.getPixels(p64, 0, 64, 0, 0, 64, 64)
+            r.kichik = ByteArray(64 * 64) { yorug(p64[it]).toInt().coerceIn(0, 255).toByte() }
+            if (k64 != b) k64.recycle()
             r.rang = intArrayOf(sr / 72, sg / 72, sb / 72)
             if (k != b) k.recycle()
 
@@ -260,6 +271,7 @@ class Tahlilchi(private val cr: ContentResolver) {
                 if (dh > chegara) continue
                 if (abs(a.nisbat - b.nisbat) > 0.12f) continue
                 if (rangFarqi(a, b) > d.rangChegara) continue
+                if (!aniqTekshir(a, b, d.blokChegara)) continue
                 birlashtir(i, j)
             }
         }
@@ -267,6 +279,49 @@ class Tahlilchi(private val cr: ContentResolver) {
         for (i in r.indices) map.getOrPut(top(i)) { ArrayList() }.add(r[i])
         return map.values.filter { it.size > 1 }.map { Guruh(it) }
             .sortedWith(compareBy<Guruh> { it.papka.lowercase() }.thenByDescending { it.rasmlar.first().vaqt })
+    }
+
+    private fun normal(k: ByteArray): FloatArray {
+        var yig = 0.0; var kv = 0.0
+        for (v in k) { val x = (v.toInt() and 255).toDouble(); yig += x; kv += x * x }
+        val o = yig / k.size
+        val sd = sqrt((kv / k.size - o * o).coerceAtLeast(0.0)) + 1e-6
+        return FloatArray(k.size) { (((k[it].toInt() and 255) - o) / sd).toFloat() }
+    }
+
+    /**
+     * Ikki rasmni 64x64 o'lchamda solishtiradi: avval ±4 piksel siljitib eng yaxshi moslikni topadi
+     * (ketma-ket olingan suratlarda kamera ozgina siljiydi), keyin rasmni 7x7 bo'lakka bo'lib,
+     * eng ko'p farq qilgan bo'lakka qaraydi. Bir xil fon/afishada boshqa odam bo'lsa — rad etiladi.
+     */
+    private fun aniqTekshir(a: Rasm, b: Rasm, blokChegara: Float): Boolean {
+        val ka = a.kichik ?: return false
+        val kb = b.kichik ?: return false
+        val A = normal(ka); val B = normal(kb)
+        val n = 64; val s = 4; val m = n - 2 * s   // 56
+        var engYaxshi = Float.MAX_VALUE; var bdy = 0; var bdx = 0
+        for (dy in -s..s) for (dx in -s..s) {
+            var e = 0f
+            for (y in 0 until m) {
+                val ra = (s + dy + y) * n + s + dx
+                val rb = (s + y) * n + s
+                for (x in 0 until m) e += abs(A[ra + x] - B[rb + x])
+            }
+            if (e < engYaxshi) { engYaxshi = e; bdy = dy; bdx = dx }
+        }
+        val ortacha = engYaxshi / (m * m)
+        if (ortacha > 0.45f) return false
+        var maxBlok = 0f
+        for (by in 0 until 7) for (bx in 0 until 7) {
+            var e = 0f
+            for (y in 0 until 8) {
+                val ra = (s + bdy + by * 8 + y) * n + s + bdx + bx * 8
+                val rb = (s + by * 8 + y) * n + s + bx * 8
+                for (x in 0 until 8) e += abs(A[ra + x] - B[rb + x])
+            }
+            maxBlok = max(maxBlok, e / 64f)
+        }
+        return maxBlok <= blokChegara
     }
 
     /** Yorug'likka bog'liq bo'lmagan rang farqi (rang ulushlari bo'yicha, x1000). */
