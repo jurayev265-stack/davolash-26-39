@@ -1,0 +1,5 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/menu_savat" android:title="Savat" app:showAsAction="always" />
+    <item android:id="@+id/menu_yordam" android:title="Qanday ishlaydi?" app:showAsAction="never" />
+</menu>

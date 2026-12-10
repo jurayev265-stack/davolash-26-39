@@ -1,0 +1,347 @@
+package uz.rasmtozalagich
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.util.Size
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** Bitta rasm va uning tahlil natijalari. */
+class Rasm(
+    val id: Long,
+    val uri: Uri,
+    val nomi: String,
+    val hajm: Long,
+    var eni: Int,
+    var boyi: Int,
+    val vaqt: Long,          // millisoniya
+    val papka: String,
+) {
+    var hash: Long = 0L
+    var rang = IntArray(3)
+    var nisbat = 1f          // eni / bo'yi
+    var otkirlik = 0.0       // Laplasian dispersiyasi
+    var yoruglik = 0.0       // 0..1 (1 = yaxshi ekspozitsiya)
+    var yuzlarSoni = -1      // -1 = tekshirilmagan
+    var kozOchiq = -1f       // 0..1, -1 = noma'lum
+    var tabassum = -1f
+    var ball = 0.0           // 0..100
+    var tahlilQilindi = false
+
+    // foydalanuvchi tanlovi
+    var qoladi = true
+}
+
+class Guruh(val rasmlar: MutableList<Rasm>) {
+    val engYaxshi: Rasm get() = rasmlar.maxBy { it.ball }
+    val ochiriladi: List<Rasm> get() = rasmlar.filter { !it.qoladi }
+}
+
+/** O'xshashlik darajalari: [chegara bir vaqtda olinganlar uchun, chegara har qanday vaqt uchun]. */
+enum class Daraja(val vaqtliChegara: Int, val umumiyChegara: Int, val rangChegara: Int) {
+    QATIY(6, 3, 22),
+    ORTA(10, 5, 30),
+    KENG(15, 7, 42),
+}
+
+class Tahlilchi(private val cr: ContentResolver) {
+
+    // ------------------------------------------------------------ ro'yxat
+    fun rasmlarniOl(skrinshotlar: Boolean): List<Rasm> {
+        val natija = ArrayList<Rasm>()
+        val kolleksiya = if (Build.VERSION.SDK_INT >= 29)
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+
+        val papkaUstuni = if (Build.VERSION.SDK_INT >= 29)
+            MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
+        val ustunlar = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.MIME_TYPE,
+            papkaUstuni,
+        )
+        cr.query(kolleksiya, ustunlar, null, null, "${MediaStore.Images.Media.DATE_ADDED} ASC")?.use { c ->
+            val iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val iNom = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val iHajm = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+            val iEn = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
+            val iBo = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+            val iVaqt = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+            val iQoshildi = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+            val iTur = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+            val iPapka = c.getColumnIndexOrThrow(papkaUstuni)
+            while (c.moveToNext()) {
+                val tur = c.getString(iTur) ?: ""
+                if (tur == "image/gif") continue
+                val papka = c.getString(iPapka) ?: ""
+                val nom = c.getString(iNom) ?: ""
+                if (!skrinshotlar && (papka.contains("screenshot", true) || nom.startsWith("Screenshot", true))) continue
+                val id = c.getLong(iId)
+                var vaqt = c.getLong(iVaqt)
+                if (vaqt <= 0) vaqt = c.getLong(iQoshildi) * 1000
+                natija += Rasm(
+                    id = id,
+                    uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
+                    nomi = nom,
+                    hajm = c.getLong(iHajm),
+                    eni = c.getInt(iEn),
+                    boyi = c.getInt(iBo),
+                    vaqt = vaqt,
+                    papka = papka,
+                )
+            }
+        }
+        natija.sortBy { it.vaqt }
+        return natija
+    }
+
+    // ------------------------------------------------------- kichik rasm
+    fun kichikRasm(uri: Uri, olcham: Int): Bitmap? = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            cr.loadThumbnail(uri, Size(olcham, olcham), null)
+        } else {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+            var s = 1
+            while (o.outWidth / (s * 2) >= olcham && o.outHeight / (s * 2) >= olcham) s *= 2
+            val o2 = BitmapFactory.Options().apply { inSampleSize = s }
+            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) }
+        }
+    } catch (e: Throwable) {
+        null
+    }
+
+    // ------------------------------------------------- bitta rasm tahlili
+    fun tahlil(r: Rasm) {
+        val b = kichikRasm(r.uri, 512) ?: return
+        try {
+            r.nisbat = b.width.toFloat() / max(1, b.height)
+            if (r.eni <= 0 || r.boyi <= 0) {
+                r.eni = b.width; r.boyi = b.height
+            }
+            // 1) dHash (9x8) + o'rtacha rang
+            val k = Bitmap.createScaledBitmap(b, 9, 8, true)
+            val px = IntArray(72)
+            k.getPixels(px, 0, 9, 0, 0, 9, 8)
+            var h = 0L
+            var bit = 0
+            var sr = 0; var sg = 0; var sb = 0
+            for (y in 0 until 8) for (x in 0 until 8) {
+                val a = yorug(px[y * 9 + x]); val c = yorug(px[y * 9 + x + 1])
+                if (a > c) h = h or (1L shl bit)
+                bit++
+            }
+            for (p in px) { sr += (p shr 16) and 255; sg += (p shr 8) and 255; sb += p and 255 }
+            r.hash = h
+            r.rang = intArrayOf(sr / 72, sg / 72, sb / 72)
+            if (k != b) k.recycle()
+
+            // 2) o'tkirlik va yorug'lik (eng uzun tomoni 320 px ga keltiriladi)
+            val m = 320f / max(b.width, b.height)
+            val w = max(8, (b.width * min(1f, m)).toInt())
+            val hh = max(8, (b.height * min(1f, m)).toInt())
+            val s = if (w != b.width) Bitmap.createScaledBitmap(b, w, hh, true) else b
+            val p = IntArray(w * hh)
+            s.getPixels(p, 0, w, 0, 0, w, hh)
+            val g = DoubleArray(w * hh) { yorug(p[it]) }
+            var yig = 0.0; var kuydi = 0; var qora = 0
+            for (v in g) {
+                yig += v
+                if (v > 250) kuydi++
+                if (v < 6) qora++
+            }
+            val ort = yig / g.size / 255.0
+            val kesildi = (kuydi + qora).toDouble() / g.size
+            r.yoruglik = (1.0 - abs(ort - 0.48) * 1.4 - kesildi * 1.5).coerceIn(0.0, 1.0)
+
+            // Laplasian dispersiyasi — kattaroq bo'lsa rasm tiniqroq
+            var lYig = 0.0; var lKv = 0.0; var n = 0
+            for (y in 1 until hh - 1) for (x in 1 until w - 1) {
+                val i = y * w + x
+                val l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]
+                lYig += l; lKv += l * l; n++
+            }
+            if (n > 0) {
+                val o = lYig / n
+                r.otkirlik = lKv / n - o * o
+            }
+            if (s != b) s.recycle()
+            r.tahlilQilindi = true
+        } finally {
+            b.recycle()
+        }
+    }
+
+    private fun yorug(p: Int): Double =
+        0.299 * ((p shr 16) and 255) + 0.587 * ((p shr 8) and 255) + 0.114 * (p and 255)
+
+    suspend fun hammasiniTahlilQil(rasmlar: List<Rasm>, jarayon: (Int, Int) -> Unit) = coroutineScope {
+        val soni = AtomicInteger(0)
+        val sem = Semaphore(4)
+        rasmlar.map { r ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    tahlil(r)
+                    val n = soni.incrementAndGet()
+                    if (n % 10 == 0 || n == rasmlar.size) withContext(Dispatchers.Main) { jarayon(n, rasmlar.size) }
+                }
+            }
+        }.awaitAll()
+    }
+
+    // ---------------------------------------------------- guruhlash
+    fun guruhla(rasmlar: List<Rasm>, d: Daraja): List<Guruh> {
+        val r = rasmlar.filter { it.tahlilQilindi }
+        val ota = IntArray(r.size) { it }
+        fun top(x: Int): Int {
+            var a = x
+            while (ota[a] != a) { ota[a] = ota[ota[a]]; a = ota[a] }
+            return a
+        }
+        fun birlashtir(a: Int, b: Int) { ota[top(a)] = top(b) }
+
+        val oyna = 10 * 60 * 1000L   // 10 daqiqa ichida olinganlar
+        for (i in r.indices) {
+            val a = r[i]
+            for (j in i + 1 until r.size) {
+                val b = r[j]
+                val vaqtFarqi = b.vaqt - a.vaqt
+                val dh = java.lang.Long.bitCount(a.hash xor b.hash)
+                val chegara = if (vaqtFarqi <= oyna) d.vaqtliChegara else d.umumiyChegara
+                if (dh > chegara) continue
+                if (abs(a.nisbat - b.nisbat) > 0.12f) continue
+                val rf = sqrt(
+                    ((a.rang[0] - b.rang[0]) * (a.rang[0] - b.rang[0]) +
+                     (a.rang[1] - b.rang[1]) * (a.rang[1] - b.rang[1]) +
+                     (a.rang[2] - b.rang[2]) * (a.rang[2] - b.rang[2])).toDouble()
+                )
+                if (rf > d.rangChegara) continue
+                birlashtir(i, j)
+            }
+        }
+        val map = LinkedHashMap<Int, MutableList<Rasm>>()
+        for (i in r.indices) map.getOrPut(top(i)) { ArrayList() }.add(r[i])
+        return map.values.filter { it.size > 1 }.map { Guruh(it) }.sortedByDescending { it.rasmlar.first().vaqt }
+    }
+
+    // ------------------------------------------------- yuz / ko'z tekshiruvi
+    suspend fun yuzlarniTekshir(guruhlar: List<Guruh>, jarayon: (Int, Int) -> Unit) {
+        val detektor = try {
+            FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setMinFaceSize(0.12f)
+                    .build()
+            )
+        } catch (e: Throwable) {
+            return
+        }
+        val hammasi = guruhlar.flatMap { it.rasmlar }
+        var n = 0
+        for (r in hammasi) {
+            n++
+            val b = withContext(Dispatchers.IO) { kichikRasm(r.uri, 720) } ?: continue
+            try {
+                val yuzlar = detektor.process(InputImage.fromBitmap(b, 0)).await()
+                r.yuzlarSoni = yuzlar.size
+                if (yuzlar.isNotEmpty()) {
+                    val kozlar = yuzlar.map { f ->
+                        min(f.leftEyeOpenProbability ?: 0.7f, f.rightEyeOpenProbability ?: 0.7f)
+                    }
+                    r.kozOchiq = kozlar.average().toFloat()
+                    r.tabassum = yuzlar.map { it.smilingProbability ?: 0.3f }.average().toFloat()
+                }
+            } catch (e: Throwable) {
+                // Play xizmatlari bo'lmasa — yuz tekshiruvisiz davom etamiz
+                r.yuzlarSoni = -1
+            } finally {
+                b.recycle()
+            }
+            if (n % 5 == 0 || n == hammasi.size) withContext(Dispatchers.Main) { jarayon(n, hammasi.size) }
+        }
+        detektor.close()
+    }
+
+    // ------------------------------------------------- ball qo'yish
+    fun baholash(guruhlar: List<Guruh>) {
+        for (g in guruhlar) {
+            val rs = g.rasmlar
+            val maxOtk = rs.maxOf { it.otkirlik }.coerceAtLeast(1e-6)
+            val maxPx = rs.maxOf { it.eni.toLong() * it.boyi }.coerceAtLeast(1)
+            val yuzBor = rs.any { it.yuzlarSoni > 0 }
+            val maxYuz = rs.maxOf { it.yuzlarSoni }
+            for (r in rs) {
+                val otk = sqrt(r.otkirlik / maxOtk)                    // 0..1
+                val olcham = sqrt((r.eni.toLong() * r.boyi).toDouble() / maxPx)
+                val yuz = when {
+                    !yuzBor -> 1.0
+                    r.yuzlarSoni <= 0 -> 0.25
+                    else -> {
+                        val toliq = r.yuzlarSoni.toDouble() / maxYuz
+                        0.6 * r.kozOchiq.coerceAtLeast(0f) + 0.15 * r.tabassum.coerceAtLeast(0f) + 0.25 * toliq
+                    }
+                }
+                r.ball = 100 * if (yuzBor)
+                    0.38 * otk + 0.17 * r.yoruglik + 0.12 * olcham + 0.33 * yuz
+                else
+                    0.58 * otk + 0.24 * r.yoruglik + 0.18 * olcham
+            }
+            val eng = g.engYaxshi
+            for (r in rs) r.qoladi = (r === eng)
+        }
+    }
+
+    // --------------------------------------------------- savat (Android 11+)
+    fun savatdagilar(): List<Rasm> {
+        if (Build.VERSION.SDK_INT < 30) return emptyList()
+        val natija = ArrayList<Rasm>()
+        val so = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Images.Media.DATE_ADDED} DESC")
+        }
+        val ustunlar = arrayOf(
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_ADDED,
+        )
+        try {
+            cr.query(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), ustunlar, so, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    natija += Rasm(
+                        id, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
+                        c.getString(1) ?: "", c.getLong(2), 0, 0, c.getLong(3) * 1000, "",
+                    ).also { it.qoladi = true }
+                }
+            }
+        } catch (e: Throwable) {
+        }
+        return natija
+    }
+}

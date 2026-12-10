@@ -1,3 +1,7 @@
 node_modules/
 android/
 *.apk
+rasm-tozalash/build/
+rasm-tozalash/app/build/
+rasm-tozalash/.gradle/
+rasm-tozalash/build.log

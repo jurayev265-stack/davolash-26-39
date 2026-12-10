@@ -1,0 +1,54 @@
+name: Rasm tozalagich APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rasm-tozalash/**"
+      - ".github/workflows/rasm-tozalash.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: APK yig'ish
+        working-directory: rasm-tozalash
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Xatolarni ko'rsatish
+        if: failure()
+        working-directory: rasm-tozalash
+        run: |
+          grep -E "^e: |error:|What went wrong|Could not|Execution failed|> " build.log | head -40 | while IFS= read -r l; do
+            echo "::error::${l//%/%25}"
+          done
+          exit 1
+
+      - name: Faylni nomlash
+        run: cp rasm-tozalash/app/build/outputs/apk/release/app-release.apk Rasm-tozalagich.apk
+
+      - name: Yuklab olish uchun e'lon qilish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rasm-v${{ github.run_number }}
+          name: Rasm tozalagich · ${{ github.run_number }}-versiya
+          body: Bir xil rasmlarni topib, eng sifatlisini qoldiradigan ilova. Telefonga yuklab oling va o'rnating.
+          files: Rasm-tozalagich.apk
+          make_latest: false

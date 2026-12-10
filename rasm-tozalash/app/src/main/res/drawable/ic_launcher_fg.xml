@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- orqadagi rasm -->
+    <path android:fillColor="#7FC4CF"
+        android:pathData="M30,28h40a4,4 0,0 1,4 4v30a4,4 0,0 1,-4 4h-40a4,4 0,0 1,-4 -4v-30a4,4 0,0 1,4 -4z"/>
+    <!-- oldingi rasm -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M38,38h40a4,4 0,0 1,4 4v30a4,4 0,0 1,-4 4h-40a4,4 0,0 1,-4 -4v-30a4,4 0,0 1,4 -4z"/>
+    <path android:fillColor="#0F5B6C"
+        android:pathData="M40,70l11,-14 8,9 6,-6 11,11z"/>
+    <path android:fillColor="#F2B233"
+        android:pathData="M66,49m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0"/>
+    <!-- belgi -->
+    <path android:fillColor="#1E9E5A"
+        android:pathData="M78,64m-12,0a12,12 0,1 1,24 0a12,12 0,1 1,-24 0"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M72.5,64.5l3.8,3.8 7.5,-8 -2.2,-2 -5.3,5.7 -1.6,-1.6z"/>
+</vector>
