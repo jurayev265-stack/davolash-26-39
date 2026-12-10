@@ -59,9 +59,9 @@ class Guruh(val rasmlar: MutableList<Rasm>) {
 
 /** O'xshashlik darajalari: [chegara bir vaqtda olinganlar uchun, chegara har qanday vaqt uchun]. */
 enum class Daraja(val vaqtliChegara: Int, val umumiyChegara: Int, val rangChegara: Int) {
-    QATIY(6, 3, 22),
-    ORTA(10, 5, 30),
-    KENG(15, 7, 42),
+    QATIY(6, 3, 15),
+    ORTA(10, 5, 20),
+    KENG(15, 7, 28),
 }
 
 class Tahlilchi(private val cr: ContentResolver) {
@@ -162,21 +162,23 @@ class Tahlilchi(private val cr: ContentResolver) {
             r.rang = intArrayOf(sr / 72, sg / 72, sb / 72)
             if (k != b) k.recycle()
 
-            // 2) o'tkirlik va yorug'lik (eng uzun tomoni 320 px ga keltiriladi)
+            // 2) o'tkirlik va yorug'lik. Hamma rasm aynan 320 px ga keltiriladi
+            //    (kichik rasm kattalashtiriladi — shunda past sifatli nusxa xira chiqadi)
             val m = 320f / max(b.width, b.height)
-            val w = max(8, (b.width * min(1f, m)).toInt())
-            val hh = max(8, (b.height * min(1f, m)).toInt())
+            val w = max(8, (b.width * m).toInt())
+            val hh = max(8, (b.height * m).toInt())
             val s = if (w != b.width) Bitmap.createScaledBitmap(b, w, hh, true) else b
             val p = IntArray(w * hh)
             s.getPixels(p, 0, w, 0, 0, w, hh)
             val g = DoubleArray(w * hh) { yorug(p[it]) }
-            var yig = 0.0; var kuydi = 0; var qora = 0
+            var yig = 0.0; var kv = 0.0; var kuydi = 0; var qora = 0
             for (v in g) {
-                yig += v
+                yig += v; kv += v * v
                 if (v > 250) kuydi++
                 if (v < 6) qora++
             }
             val ort = yig / g.size / 255.0
+            val dispersiya = kv / g.size - (yig / g.size) * (yig / g.size)
             val kesildi = (kuydi + qora).toDouble() / g.size
             r.yoruglik = (1.0 - abs(ort - 0.48) * 1.4 - kesildi * 1.5).coerceIn(0.0, 1.0)
 
@@ -189,7 +191,8 @@ class Tahlilchi(private val cr: ContentResolver) {
             }
             if (n > 0) {
                 val o = lYig / n
-                r.otkirlik = lKv / n - o * o
+                // kontrastga bog'liq bo'lmasligi uchun umumiy dispersiyaga bo'linadi
+                r.otkirlik = (lKv / n - o * o) / (dispersiya + 25.0)
             }
             if (s != b) s.recycle()
             r.tahlilQilindi = true
@@ -236,18 +239,25 @@ class Tahlilchi(private val cr: ContentResolver) {
                 val chegara = if (vaqtFarqi <= oyna) d.vaqtliChegara else d.umumiyChegara
                 if (dh > chegara) continue
                 if (abs(a.nisbat - b.nisbat) > 0.12f) continue
-                val rf = sqrt(
-                    ((a.rang[0] - b.rang[0]) * (a.rang[0] - b.rang[0]) +
-                     (a.rang[1] - b.rang[1]) * (a.rang[1] - b.rang[1]) +
-                     (a.rang[2] - b.rang[2]) * (a.rang[2] - b.rang[2])).toDouble()
-                )
-                if (rf > d.rangChegara) continue
+                if (rangFarqi(a, b) > d.rangChegara) continue
                 birlashtir(i, j)
             }
         }
         val map = LinkedHashMap<Int, MutableList<Rasm>>()
         for (i in r.indices) map.getOrPut(top(i)) { ArrayList() }.add(r[i])
         return map.values.filter { it.size > 1 }.map { Guruh(it) }.sortedByDescending { it.rasmlar.first().vaqt }
+    }
+
+    /** Yorug'likka bog'liq bo'lmagan rang farqi (rang ulushlari bo'yicha, x1000). */
+    private fun rangFarqi(a: Rasm, b: Rasm): Double {
+        val sa = (a.rang[0] + a.rang[1] + a.rang[2] + 1).toDouble()
+        val sb = (b.rang[0] + b.rang[1] + b.rang[2] + 1).toDouble()
+        var y = 0.0
+        for (i in 0..2) {
+            val f = a.rang[i] / sa - b.rang[i] / sb
+            y += f * f
+        }
+        return sqrt(y) * 1000
     }
 
     // ------------------------------------------------- yuz / ko'z tekshiruvi
