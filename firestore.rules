@@ -25,6 +25,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Pasport seriyasi va JShShIR: FAQAT admin o'qiydi va yozadi
+    match /students_private/{id} {
+      allow read, write: if isAdmin();
+    }
+
     // Uyga vazifa va test savollari: tasdiqlanganlar qo'shadi, muallif yoki admin o'chiradi
     match /homework/{id} {
       allow read: if approved();
