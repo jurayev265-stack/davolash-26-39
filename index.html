@@ -1091,7 +1091,7 @@ S.usersMap = {};
 S.user = { profiles: async ids => Object.fromEntries((Array.isArray(ids) ? ids : [ids]).map(id => [id, { id, name: (S.usersMap[id] && S.usersMap[id].name) || "" }])) };
 
 onAuthStateChanged(auth, async u => {
-  stopAll(); S.db = null; S.uid = null; S.isOwner = false; S.me = null; S.pending = []; S.priv = {}; S.privReady = false; S.privErr = false;
+  stopAll(); S.db = null; S.uid = null; S.isOwner = false; S.me = null; S.pending = []; S.priv = {}; S.privReady = false; S.privErr = false; S.privLocal = false;
   if (!u) { store.set("lastuid", null); pinRequire(null); $("#who").textContent = "Davolash ishi · 1-kurs"; render(); showGate("login"); return; }
   gate.hidden = true; S.uid = u.uid; store.set("lastuid", u.uid); pinRequire(u.uid); S.isOwner = (u.email || "").toLowerCase() === ADMIN_EMAIL;
   // profil (ism, tasdiq)
@@ -1114,7 +1114,7 @@ function startData() {
     rerender(["guruh", "admin", "reyting", "fan"]);
   }, () => {}));
   unsubs.push(onSnapshot(collection(fs, "students"), s => { const fk = s.docs.find(d => d.id === "_files"); if (fk && fk.data().k && fk.data().k !== S.fileKeyB64) { S.fileKeyB64 = fk.data().k; LIB.key = null; LIB.list = null; libLoad(); } S.students = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => x && x.name); S.studentsReady = true; rerender(["guruh", "jadval"]); scheduleNotifs(); adminFixes(); }, () => { S.studentsReady = true; rerender(["guruh"]); }));
-  if (S.isOwner) unsubs.push(onSnapshot(collection(fs, "students_private"), s => { S.priv = {}; s.docs.forEach(d => { S.priv[d.id] = d.data(); }); S.privReady = true; rerender(["guruh", "admin"]); adminFixes(); }, () => { S.privReady = true; S.privErr = true; rerender(["admin"]); }));
+  if (S.isOwner) unsubs.push(onSnapshot(collection(fs, "students_private"), s => { S.priv = {}; s.docs.forEach(d => { S.priv[d.id] = d.data(); }); S.privReady = true; rerender(["guruh", "admin"]); adminFixes(); }, () => { S.privReady = true; S.privErr = true; S.privLocal = true; pasLocalLoad().catch(() => {}); rerender(["admin"]); }));
   unsubs.push(onSnapshot(collection(fs, "homework"), s => { S.homework = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(h => h && h.text && h.due); rerender(["jadval", "fanlar", "fan"]); scheduleNotifs(); }, () => {}));
   unsubs.push(onSnapshot(collection(fs, "materials"), s => { S.materials = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(m => m && m.title && m.url); rerender(["fanlar", "fan"]); }, () => {}));
   unsubs.push(onSnapshot(collection(fs, "questions"), s => {
@@ -1464,10 +1464,9 @@ window.viewAdmin = function () {
 };
 function pasAdminHtml() {
   const n = Object.keys(S.priv || {}).length;
-  if (S.privErr) return `<div class="card compact"><p class="lede" style="font-size:13.5px"><b>Bazaga ruxsat yo'q.</b> Firebase konsolida Firestore → Rules ga yangi qoidalarni (firestore.rules) qo'yib, «Publish» bosing, keyin ilovani qayta oching.</p></div>`;
-  const form = `<form class="card compact" id="pasf"><p class="lede" style="font-size:13.5px">Kursdoshlarning pasport seriyasi va JShShIR ilovada shifrlangan holda turibdi. Kalitni kiritib bir marta bazaga yuklang — ularni <b>faqat siz</b> (admin) ko'rasiz, boshqa kursdoshlarga ko'rinmaydi. Hozir bazada: <b>${n}</b> ta.</p>
+  const form = `<form class="card compact" id="pasf"><p class="lede" style="font-size:13.5px">Kursdoshlarning pasport seriyasi va JShShIR ilovada shifrlangan holda turibdi. ${S.privLocal ? "Kalitni bir marta kiriting — ma'lumotlar <b>faqat shu telefonda</b> ochiladi va faqat sizga (admin) ko'rinadi." : "Kalitni kiritib bir marta bazaga yuklang — ularni <b>faqat siz</b> (admin) ko'rasiz, boshqa kursdoshlarga ko'rinmaydi."} Hozir: <b>${n}</b> ta.</p>
     <label for="pas-key">Pasport kaliti<input type="password" id="pas-key" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
-    <button class="btn vein" type="submit">${n ? "Qaytadan yuklash" : "Bazaga yuklash"}</button><div class="formmsg" id="pas-msg" role="status"></div></form>`;
+    <button class="btn vein" type="submit">${S.privLocal ? "Ochish" : n ? "Qaytadan yuklash" : "Bazaga yuklash"}</button><div class="formmsg" id="pas-msg" role="status"></div></form>`;
   if (!n) return form;
   const rows = rosterAll().slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const all = rows.map(r => { const p = S.priv[r.id] || {}; return [r.name, p.pasport || "", p.jshshir || ""].join("\t"); }).join("\n");
@@ -1478,6 +1477,13 @@ function pasAdminHtml() {
     <button class="btn" type="button" data-copy="${esc(all)}">Hammasini nusxalash (Excelga qo'yish uchun)</button>
     <div class="formmsg" id="pas-emsg" role="status"></div>
     <details style="margin-top:8px"><summary class="lede" style="font-size:13px">Kalit bilan qayta yuklash</summary>${form}</details>`;
+}
+function birthOf(id) { const st = rosterAll().find(x => x.id === id) || {}; const f = BIRTH_FIX[id]; return f && st.birth === f[0] ? f[1] : st.birth; }
+async function pasLocalLoad(key) {
+  key = key || store.get("paskey", ""); if (!key) return false;
+  const rows = await decryptSeed(key, PSEED); const ed = store.get("pasedit", {});
+  S.priv = {}; rows.forEach(r => { const { id, ...rest } = r; const p = { ...rest, ...(ed[id] || {}) }; p.izoh = pasCheck(p, birthOf(id)); S.priv[id] = p; });
+  store.set("paskey", key); const r = route(); if (r === "admin" || r === "guruh") render(); return true;
 }
 function pasCheck(p, birth) {
   const iz = []; const j = (p.jshshir || "").replace(/\D/g, "");
@@ -1490,14 +1496,14 @@ function pasCheck(p, birth) {
 const BIRTH_FIX = { st11: ["11.05.2008", "01.08.2008"], st23: ["04.08.2008", "04.06.2008"], st27: ["11.03.2008", "01.09.2008"] };
 let fixBusy = false;
 async function adminFixes() {
-  if (!S.isOwner || fixBusy || !S.studentsReady || !S.privReady || S.privErr) return;
+  if (!S.isOwner || fixBusy || !S.studentsReady) return;
   fixBusy = true;
   try {
     for (const st of S.students) {
       const f = BIRTH_FIX[st.id];
       if (f && st.birth === f[0]) await setDoc(doc(fs, "students/" + st.id), { birth: f[1] }, { merge: true });
     }
-    for (const [id, p] of Object.entries(S.priv || {})) {
+    if (S.privReady && !S.privErr) for (const [id, p] of Object.entries(S.priv || {})) {
       const st = rosterAll().find(x => x.id === id); if (!st) continue;
       const f = BIRTH_FIX[id]; const birth = f && st.birth === f[0] ? f[1] : st.birth;
       const iz = pasCheck(p, birth);
@@ -1512,11 +1518,15 @@ function pasAdminBind() {
     const p = { ...(S.priv[id] || {}), [inp.dataset.pk]: v }; const st = rosterAll().find(x => x.id === id) || {};
     const izoh = pasCheck(p, st.birth);
     m.className = "formmsg"; m.textContent = "Saqlanmoqda…";
-    try { await setDoc(doc(fs, "students_private/" + id), { [inp.dataset.pk]: v, izoh, at: new Date().toISOString() }, { merge: true }); m.className = "formmsg ok"; m.textContent = "Saqlandi ✅"; }
+    try {
+      if (S.privLocal) { const ed = store.get("pasedit", {}); ed[id] = { ...(ed[id] || {}), [inp.dataset.pk]: v }; store.set("pasedit", ed); S.priv[id] = { ...p, izoh: pasCheck(p, birthOf(id)) }; }
+      else await setDoc(doc(fs, "students_private/" + id), { [inp.dataset.pk]: v, izoh, at: new Date().toISOString() }, { merge: true });
+      m.className = "formmsg ok"; m.textContent = "Saqlandi ✅"; }
     catch (e) { m.className = "formmsg err"; m.textContent = "Xato: " + ((e && (e.code || e.message)) || ""); } });
   const f = $("#pasf"); if (!f) return;
   f.onsubmit = async e => { e.preventDefault(); const m = $("#pas-msg"); m.className = "formmsg"; m.textContent = "Yuklanmoqda…";
-    try { const rows = await decryptSeed($("#pas-key").value.trim().toUpperCase(), PSEED); const batch = writeBatch(fs);
+    try { if (S.privLocal) { await pasLocalLoad($("#pas-key").value.trim().toUpperCase()); return; }
+      const rows = await decryptSeed($("#pas-key").value.trim().toUpperCase(), PSEED); const batch = writeBatch(fs);
       rows.forEach(r => { const { id, ...rest } = r; batch.set(doc(fs, "students_private/" + id), { ...rest, at: new Date().toISOString() }); }); await batch.commit();
       m.className = "formmsg ok"; m.textContent = rows.length + " ta kursdoshning pasport ma'lumoti yuklandi. Endi faqat sizga ko'rinadi."; }
     catch (err) { m.className = "formmsg err"; m.textContent = err && err.name === "OperationError" ? "Kalit noto'g'ri." : (err && err.code === "permission-denied") ? "Bazaga ruxsat yo'q — Firebase'da yangi qoidalarni (Rules) e'lon qiling." : "Yuklab bo'lmadi: " + ((err && (err.code || err.message)) || ""); } };
