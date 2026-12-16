@@ -1485,6 +1485,7 @@ async function pasLocalLoad(key) {
   S.priv = {}; rows.forEach(r => { const { id, ...rest } = r; const p = { ...rest, ...(ed[id] || {}) }; p.izoh = pasCheck(p, birthOf(id)); S.priv[id] = p; });
   store.set("paskey", key); const r = route(); if (r === "admin" || r === "guruh") render(); return true;
 }
+function pasKeyNorm(v) { const t = String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return (t.match(/.{1,4}/g) || []).join("-"); }
 function pasCheck(p, birth) {
   const iz = []; const j = (p.jshshir || "").replace(/\D/g, "");
   if (p.pasport && !/^[A-Z]{2}\d{7}$/.test(p.pasport)) iz.push("pasport 2 harf + 7 raqam bo'lishi kerak");
@@ -1525,8 +1526,8 @@ function pasAdminBind() {
     catch (e) { m.className = "formmsg err"; m.textContent = "Xato: " + ((e && (e.code || e.message)) || ""); } });
   const f = $("#pasf"); if (!f) return;
   f.onsubmit = async e => { e.preventDefault(); const m = $("#pas-msg"); m.className = "formmsg"; m.textContent = "Yuklanmoqda…";
-    try { if (S.privLocal) { await pasLocalLoad($("#pas-key").value.trim().toUpperCase()); return; }
-      const rows = await decryptSeed($("#pas-key").value.trim().toUpperCase(), PSEED); const batch = writeBatch(fs);
+    try { if (S.privLocal) { await pasLocalLoad(pasKeyNorm($("#pas-key").value)); return; }
+      const rows = await decryptSeed(pasKeyNorm($("#pas-key").value), PSEED); const batch = writeBatch(fs);
       rows.forEach(r => { const { id, ...rest } = r; batch.set(doc(fs, "students_private/" + id), { ...rest, at: new Date().toISOString() }); }); await batch.commit();
       m.className = "formmsg ok"; m.textContent = rows.length + " ta kursdoshning pasport ma'lumoti yuklandi. Endi faqat sizga ko'rinadi."; }
     catch (err) { m.className = "formmsg err"; m.textContent = err && err.name === "OperationError" ? "Kalit noto'g'ri." : (err && err.code === "permission-denied") ? "Bazaga ruxsat yo'q — Firebase'da yangi qoidalarni (Rules) e'lon qiling." : "Yuklab bo'lmadi: " + ((err && (err.code || err.message)) || ""); } };
